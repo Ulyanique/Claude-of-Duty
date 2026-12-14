@@ -1,4 +1,4 @@
-# OVERWATCH — engine contract
+# CLAUDE OF DUTY — engine contract
 
 **Every agent must read this before writing code. It is the only coordination mechanism.**
 
@@ -84,14 +84,39 @@ Emit and listen via `ctx.events`. Payloads are plain objects. The canonical set:
 | `damage:dealt` | `{ target, amount, headshot, killed, point }` | ai / physics |
 | ↳ | means *damage dealt **to** `target`*. `target` is the local player when an enemy round connects (`'player'`, the player system, or anything with `isPlayer === true`) — filter it out before drawing a hitmarker. Damage is applied by the target's own listener, never by the emitter as well. | |
 | `damage:taken` | `{ amount, from: Vector3, health }` | player |
-| `actor:death` | `{ actor, point, impulse }` | ai |
+| `actor:death` | `{ actor, point, impulse, headshot, by }` — `by` is `'player'` for a round the local player fired, the killing `Agent` for enemy fire or a grenade they threw, `null` when the death has no attacker | ai |
+| `player:death` | `{ position }` — the player is dead for `RESPAWN.delay` seconds, then respawns at the spawn point furthest from contacts | player |
 | `player:land` | `{ velocity, surface }` | player |
 | `player:footstep` | `{ position, surface, running }` | player |
 | `player:state` | `{ stance, sprinting, sliding, ads }` | player |
 | `explosion` | `{ position, radius, damage }` | any |
 | `resize` | `{ width, height }` | engine |
+| `ui:pause` | `{ paused }` | ui |
+| `ui:quality` | `{ quality }` | ui |
+| `ui:sensitivity` | `{ value, multiplier }` | ui |
+| `ui:fov` | `{ value }` | ui |
+| `ui:setting` | `{ key, value }` — persisted audio volumes / invert-Y | ui |
 
 If you need an event that is not listed, add a row here in the same commit.
+
+## Boot, quality and frame budget
+
+- Everything is generated procedurally, so a first load takes a while. `index.html`
+  paints a boot screen (`#ow-boot`, exposed as `window.__BOOT__`; null in capture
+  runs) and `Engine.init(onProgress)` reports each subsystem; `main.js` drives it
+  through init and pre-warm. `?capture=1` hides it entirely.
+- First run with no stored settings picks a starting preset from the GPU
+  (`detectQualityPreset()` in `src/core/settings.js`): software rasterisers and
+  mobile GPUs get `low`, small machines `medium`, everything else `high`. A stored
+  choice (menu) or `?q=` always wins.
+- `render` owns dynamic resolution in live play (`_dynScale`, 0.5..1.0 multiplied
+  onto `q.renderScale`, adapting to wall-clock frame time, reset by `resize()`).
+  It is disabled when `config.deterministic` is true — the pixel gate sees the
+  exact preset resolution.
+- Pointer lock is refused inside cross-origin iframes; `Input.lockFallback`
+  switches to unlocked mouse look (`pointerlockerror` / rejected promise) instead
+  of a dead mouse, and mouse buttons only count when the event target is the
+  game canvas (menu clicks never queue a shot).
 
 ## Surface types
 

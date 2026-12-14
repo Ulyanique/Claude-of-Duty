@@ -77,6 +77,11 @@ export class CameraRig {
     this.slideBlend = 0;
     this.slideSide = 1;
 
+    // ---- death collapse --------------------------------------------------
+    // 0..1: the camera drops to the ground and rolls as the player dies. Driven
+    // from `health.dead` in update(); reset() snaps it back on respawn.
+    this.deathBlend = 0;
+
     // ---- outputs (read by weapons for counter-motion) --------------------
     this.viewKick = { pitch: 0, yaw: 0, roll: 0, punch: 0 };
     this.bobOffset = new THREE.Vector3();
@@ -108,6 +113,7 @@ export class CameraRig {
     this.turnRoll = 0;
     this.slideRoll = 0;
     this.slideBlend = 0;
+    this.deathBlend = 0;
     this.fovMove = 1;
     this.fovAds = 1;
   }
@@ -188,6 +194,14 @@ export class CameraRig {
     // ---- slide envelope --------------------------------------------------
     const slideTarget = m.sliding ? 1 - 0.45 * m.slideProgress : 0;
     this.slideBlend = approach(this.slideBlend, slideTarget, m.sliding ? 0.045 : 0.09, dt);
+
+    // ---- death collapse --------------------------------------------------
+    // Fast fall (~0.35 s to go down) and the eye settles at knee height.
+    const dead = health?.dead === true;
+    this.deathBlend = approach(this.deathBlend, dead ? 1 : 0, dead ? 0.16 : 0.3, dt);
+    const deathDrop = this.deathBlend * this.deathBlend * 1.05;
+    const deathRoll = this.deathBlend * 0.62;
+    const deathPitch = -this.deathBlend * 0.22;
 
     // ---- yaw basis -------------------------------------------------------
     const sy = Math.sin(m.yaw), cy = Math.cos(m.yaw);
@@ -275,14 +289,14 @@ export class CameraRig {
 
     this.eyePosition.set(
       base.x + m.leanOffsetX + this.offset.x,
-      base.y + this.eye + this.offset.y - Math.abs(m.leanAmount) * MOVE.lean.drop,
+      base.y + this.eye + this.offset.y - Math.abs(m.leanAmount) * MOVE.lean.drop - deathDrop,
       base.z + m.leanOffsetZ + this.offset.z
     );
 
     // ---- assemble rotation ----------------------------------------------
     const pitch = clamp(
       m.pitch + this.recoilPitch.value + this.kickPitch.value + breathPitch +
-        this.bobPitch + shakePitch + mantlePitch,
+        this.bobPitch + shakePitch + mantlePitch + deathPitch,
       -CAMERA.pitchLimit,
       CAMERA.pitchLimit
     );
@@ -290,7 +304,7 @@ export class CameraRig {
     const roll =
       this.strafeRoll + this.turnRoll + this.slideRoll + this.airRoll +
       this.bobRoll + this.recoilRoll.value + this.kickRoll.value + shakeRoll +
-      mantleRoll - m.leanAmount * MOVE.lean.roll;
+      mantleRoll - m.leanAmount * MOVE.lean.roll + deathRoll;
 
     this.rotation.set(pitch, yaw, roll);
 

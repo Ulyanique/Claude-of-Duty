@@ -47,6 +47,12 @@ export class Input {
     this.enabled = true;
     /** Set true by capture mode so scripted shots aren't fought by real input. */
     this.frozen = false;
+    /**
+     * Pointer lock refused (cross-origin iframe, sandbox, some embedded
+     * previews). The game must still be playable: mouse movement turns the
+     * camera from the raw deltas without a lock instead of doing nothing.
+     */
+    this.lockFallback = false;
 
     this.gamepadIndex = null;
     this.stick = { moveX: 0, moveY: 0, lookX: 0, lookY: 0 };
@@ -59,6 +65,7 @@ export class Input {
       mousemove: this._onMouseMove.bind(this),
       wheel: this._onWheel.bind(this),
       lockchange: this._onLockChange.bind(this),
+      lockerror: this._onLockError.bind(this),
       blur: this._onBlur.bind(this),
       contextmenu: (e) => e.preventDefault(),
     };
@@ -73,6 +80,7 @@ export class Input {
     addEventListener('wheel', this._bound.wheel, { passive: true });
     addEventListener('blur', this._bound.blur);
     document.addEventListener('pointerlockchange', this._bound.lockchange);
+    document.addEventListener('pointerlockerror', this._bound.lockerror);
     this.canvas.addEventListener('contextmenu', this._bound.contextmenu);
   }
 
@@ -85,6 +93,7 @@ export class Input {
     removeEventListener('wheel', this._bound.wheel);
     removeEventListener('blur', this._bound.blur);
     document.removeEventListener('pointerlockchange', this._bound.lockchange);
+    document.removeEventListener('pointerlockerror', this._bound.lockerror);
     this.canvas.removeEventListener('contextmenu', this._bound.contextmenu);
   }
 
@@ -94,18 +103,49 @@ export class Input {
     // An unhandled rejection there shows up as a page error in the harness, so
     // swallow it: failing to lock is not a game error.
     try {
-      const p = this.canvas.requestPointerLock?.();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (!this.canvas.requestPointerLock) {
+        this._enableLockFallback();
+        return;
+      }
+      const p = this.canvas.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => this._enableLockFallback());
     } catch {
-      /* not eligible — keep running unlocked */
+      this._enableLockFallback();
     }
+  }
+
+  /** The browser refused (or does not support) pointer lock. */
+  _onLockError() {
+    this._enableLockFallback();
+  }
+
+  _enableLockFallback() {
+    if (this.lockFallback) return;
+    this.lockFallback = true;
+    // Not an error: an embedded preview / sandboxed iframe cannot grant the
+    // lock, so fall back to unlocked mouse look rather than a dead mouse.
+    // The canvas hides the cursor for locked play; without a lock the player
+    // needs to see where it is (at least to find the pause menu).
+    try {
+      if (this.canvas?.style) this.canvas.style.cursor = 'crosshair';
+    } catch {
+      /* cosmetic */
+    }
+    console.info('[input] pointer lock unavailable — using unlocked mouse look');
   }
 
   _onKeyDown(e) {
     if (!this.enabled) return;
     if (e.repeat) return;
+    // A focused form control (the pause menu) owns its keys: Space/Enter
+    // activate, arrows drive sliders, Tab moves focus. Swallowing those here
+    // would make the menu unusable from the keyboard. Escape is still the
+    // game's, so the dialog can be dismissed from any control.
+    const tag = e.target?.tagName;
+    const formControl = tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    if (formControl && e.code !== 'Escape') return;
     // Let devtools/refresh through; swallow everything else the game binds.
-    if (!e.metaKey && !e.ctrlKey) e.preventDefault();
+    if (!formControl && !e.metaKey && !e.ctrlKey) e.preventDefault();
     this._pendingDown.add(e.code);
   }
 
@@ -116,6 +156,10 @@ export class Input {
 
   _onMouseDown(e) {
     if (!this.enabled) return;
+    // Only the game canvas is gameplay. A click on the pause menu (or any other
+    // DOM control) must not request a pointer lock nor enqueue a trigger pull —
+    // otherwise clicking "Resume" plays as mousedown+click and fires a shot.
+    if (e.target && e.target !== this.canvas) return;
     if (!this.pointerLocked && e.button === 0) this.requestPointerLock();
     this._pendingDown.add(`Mouse${e.button}`);
   }
@@ -126,8 +170,10 @@ export class Input {
   }
 
   _onMouseMove(e) {
-    if (!this.enabled || !this.pointerLocked || this.frozen) return;
-    // movementX/Y is already relative and unaffected by cursor clamping.
+    if (!this.enabled || this.frozen) return;
+    // movementX/Y is already relative and unaffected by cursor clamping. When
+    // pointer lock is refused (iframe), the raw deltas still turn the camera.
+    if (!this.pointerLocked && !this.lockFallback) return;
     this._rawLook.x += e.movementX ?? 0;
     this._rawLook.y += e.movementY ?? 0;
   }

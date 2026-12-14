@@ -334,6 +334,7 @@ export class WeaponSystem {
     if (!s) return false;
     if (this.reloading || this.switching) return false;
     if (this._fireTimer > 0) return false;
+    if (this.player?.dead) return false;
     return s.chambered;
   }
 
@@ -342,6 +343,7 @@ export class WeaponSystem {
     const s = this.state;
     if (!s) return false;
     if (this.reloading || this.switching || this._fireTimer > 0) return false;
+    if (this.player?.dead) return false;
     if (!s.chambered) {
       // Dry: lock the bolt back and let the player know by feel.
       this.viewmodel.boltHold = 1;
@@ -597,7 +599,9 @@ export class WeaponSystem {
     if (this._sinceShot > 0.6) this._shotIndex = 0;
 
     // ---- gather state ----------------------------------------------------
-    const live = !input.frozen && input.enabled !== false && this.debugMode === null;
+    // A dead player cannot work the weapon: the trigger, reload and weapon swap
+    // all sit behind `live`, so death revokes them without touching input.
+    const live = !input.frozen && input.enabled !== false && this.debugMode === null && !player?.dead;
     st.ads = live ? input.ads || player?.adsRequested === true : this.debugMode === 'ads';
     st.sprint = live ? player?.sprinting === true && this._sinceShot > 0.3 : false;
     st.speed = player?.horizontalSpeed ?? player?.speed ?? 0;

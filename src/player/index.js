@@ -60,6 +60,8 @@
  *   p.setControlEnabled(bool)     shot harness / cutscenes
  *   p.teleport(eyePosition, rotationEulerOrYaw)
  *   p.respawn(index)
+ *   p.dead                        true from player:death until the respawn timer
+ *                                 completes (control revoked, camera collapses)
  *   p.debugState(name)            'sprint'|'slide'|'crouch'|'hurt'|'critical'|
  *                                 'air'|'reset'
  *
@@ -83,7 +85,7 @@ import { Movement } from './movement.js';
 import { CameraRig } from './camera.js';
 import { Health } from './health.js';
 import { LowHealthPass } from './lowhealth.js';
-import { STANCE, MOVE, CAMERA, HEALTH, FOOTSTEP, JUMP_SPEED } from './tuning.js';
+import { STANCE, MOVE, CAMERA, HEALTH, RESPAWN, FOOTSTEP, JUMP_SPEED } from './tuning.js';
 import { clamp, clamp01, lerp, approach, DEG } from './springs.js';
 
 export class PlayerSystem {
@@ -100,6 +102,10 @@ export class PlayerSystem {
     this.hitbox = null;
 
     this.controlEnabled = true;
+    /** What the menu / harness asked for; `controlEnabled` also yields to death. */
+    this._controlWanted = true;
+    /** Seconds until respawn while dead; <= 0 when alive. */
+    this._respawnTimer = 0;
     this.adsAmount = 0;
     this._adsExternal = false;
     this._adsExternalAge = 0;
@@ -188,6 +194,9 @@ export class PlayerSystem {
     on('damage:dealt', (e) => this._onDamageDealt(e));
     on('explosion', (e) => this._onExplosion(e));
     on('bullet:impact', (e) => this._onBulletImpact(e));
+    // Death starts the respawn cycle below; until now nothing listened, so the
+    // player stayed dead (and still able to aim and shoot) for the rest of the session.
+    on('player:death', () => this._onDeath());
 
     console.info(
       `[player] spawn ${spawn.feet.x.toFixed(1)}, ${spawn.feet.y.toFixed(2)}, ` +
@@ -280,9 +289,12 @@ export class PlayerSystem {
     this._updateAds(dt);
     this._drainMovementEvents();
     this.health.update(dt);
+    this._tickRespawn(dt);
 
     this.rig.update(dt, this.movement, this.health);
-    if (this.controlEnabled) this.rig.applyTo(ctx.camera);
+    // The death collapse is part of the camera feel, so it still drives the
+    // camera after control has been revoked.
+    if (this.controlEnabled || this.health.dead) this.rig.applyTo(ctx.camera);
     else this.rig.forward.set(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
 
     this.lowHealthPass?.sync(this.health);
@@ -615,8 +627,16 @@ export class PlayerSystem {
   }
 
   setControlEnabled(on) {
-    this.controlEnabled = !!on;
-    this.movement.controlEnabled = this.controlEnabled;
+    this._controlWanted = !!on;
+    this._applyControl();
+  }
+
+  /** The effective flag: a dead player has no control whatever the menu says. */
+  _applyControl() {
+    const on = this._controlWanted && !this.health?.dead;
+    if (on === this.controlEnabled && this.movement?.controlEnabled === on) return;
+    this.controlEnabled = on;
+    this.movement.controlEnabled = on;
     if (!on) {
       this.movement.latchInput(-2); // flush held keys
       this.movement.velocity.set(0, 0, 0);
@@ -629,6 +649,59 @@ export class PlayerSystem {
     } else {
       this.movement._cmdFrame = -1;
     }
+  }
+
+  /* ==================================================================== */
+  /* death / respawn                                                      */
+  /* ==================================================================== */
+
+  _onDeath() {
+    if (this._respawnTimer > 0) return;
+    this._respawnTimer = RESPAWN.delay;
+    // `health.dead` is already true when the event fires, so this revokes
+    // control without touching what the menu asked for (`_controlWanted`):
+    // if the pause menu was open, control stays off after the respawn until
+    // the menu closes.
+    this._applyControl();
+  }
+
+  _tickRespawn(dt) {
+    if (this._respawnTimer <= 0) return;
+    this._respawnTimer -= dt;
+    if (this._respawnTimer > 0) return;
+    this._respawnTimer = 0;
+    this.respawn(this._pickRespawnIndex());
+    this._applyControl();
+  }
+
+  /** Farthest spawn point from the living enemies (index 0 when none are alive). */
+  _pickRespawnIndex() {
+    const world = this.ctx.peek('world');
+    const spawns = world?.spawnPoints;
+    if (!spawns || spawns.length < 2) return 0;
+    const ai = this.ctx.peek('ai');
+    const actors = typeof ai?.getHudActors === 'function' ? ai.getHudActors() : ai?.agents ?? null;
+    if (!actors || !actors.length) return 0;
+    let best = 0;
+    let bestD = -1;
+    for (let i = 0; i < spawns.length; i++) {
+      const p = spawns[i].position;
+      let nearest = Infinity;
+      for (let k = 0; k < actors.length; k++) {
+        const a = actors[k];
+        if (!a || a.alive === false || a.dead === true) continue;
+        const src = a.position ?? a;
+        const dx = (src.x ?? 0) - p.x;
+        const dz = (src.z ?? 0) - p.z;
+        const d = dx * dx + dz * dz;
+        if (d < nearest) nearest = d;
+      }
+      if (nearest > bestD) {
+        bestD = nearest;
+        best = i;
+      }
+    }
+    return best;
   }
 
   /**
@@ -658,6 +731,7 @@ export class PlayerSystem {
     const world = this.ctx.peek('world');
     const sp = world?.spawn?.(index);
     this.health.reset(true);
+    this._respawnTimer = 0;
     if (!sp?.position) return;
     const gy = this.physics.groundHeight(sp.position.x, sp.position.z, sp.position.y + 6);
     const feetY = Number.isFinite(gy) ? gy + 0.03 : sp.position.y;
@@ -665,6 +739,8 @@ export class PlayerSystem {
     this.movement.pitch = 0;
     this.movement.teleport(sp.position.x, feetY, sp.position.z);
     this.rig.reset(STANCE.stand.eye);
+    this._lookFrame = this.ctx.time.frame;
+    this._prev.state = '';
   }
 
   /** Named states for dev overlays and future shots. */

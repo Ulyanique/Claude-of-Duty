@@ -3,18 +3,129 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-    <title>OVERWATCH — Tactical Shooter</title>
+    <title>CLAUDE OF DUTY — Tactical Shooter</title>
     <style>
       :root { color-scheme: dark; }
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
       body { font-family: "Inter", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
       #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: none; }
+
+      /* Boot screen. Everything in this game is generated procedurally at load
+         time (textures, meshes, shaders), which takes a while — without this the
+         first thing a player sees is a black rectangle for tens of seconds. It
+         lives in the HTML so it paints before any module is even fetched.
+         Capture runs hide it: the pixel gate must see only the game. */
+      #ow-boot {
+        position: fixed; inset: 0; z-index: 100; display: flex;
+        align-items: center; justify-content: center; background: #05070a;
+        color: #eef4f7; transition: opacity .24s ease;
+      }
+      #ow-boot .in { width: min(420px, 78vw); }
+      #ow-boot .t { font-size: 26px; font-weight: 700; letter-spacing: .34em; }
+      #ow-boot .s { margin-top: 6px; font-size: 10px; letter-spacing: .3em; color: rgba(214,227,234,.5); }
+      #ow-boot .track { margin-top: 22px; height: 2px; background: rgba(255,255,255,.12); }
+      #ow-boot .bar { display: block; width: 0%; height: 100%; background: #ffb02a; transition: width .12s linear; }
+      /* Until the first subsystem reports (module loading), the bar pulses so a
+         slow network never looks like a frozen 0%. */
+      #ow-boot.ow-ind .bar { width: 30%; animation: ow-ind 1.15s ease-in-out infinite alternate; }
+      @keyframes ow-ind { from { margin-left: 0%; } to { margin-left: 70%; } }
+      #ow-boot .row { margin-top: 10px; display: flex; justify-content: space-between;
+        font-size: 10px; letter-spacing: .22em; color: rgba(196,210,219,.6); font-variant-numeric: tabular-nums; }
+      #ow-boot .hint { margin-top: 18px; font-size: 9px; letter-spacing: .18em; color: rgba(196,210,219,.32); }
     </style>
   </head>
   <body>
     <canvas id="game"></canvas>
     <div id="ui"></div>
+    <div id="ow-boot" role="status" aria-live="polite">
+      <div class="in">
+        <div class="t">CLAUDE OF DUTY</div>
+        <div class="s">TACTICAL OPERATIONS</div>
+        <div class="track"><i class="bar" id="ow-boot-bar"></i></div>
+        <div class="row"><span id="ow-boot-step">LOADING</span><span><span id="ow-boot-pct">0%</span> · <span id="ow-boot-time">0s</span></span></div>
+        <div class="hint" id="ow-boot-hint">FIRST LOAD GENERATES EVERY TEXTURE AND SHADER — THIS CAN TAKE A WHILE</div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var el = document.getElementById('ow-boot');
+        if (q.get('capture') === '1' || !el) { if (el) el.style.display = 'none'; window.__BOOT__ = null; return; }
+        var bar = document.getElementById('ow-boot-bar');
+        var step = document.getElementById('ow-boot-step');
+        var pct = document.getElementById('ow-boot-pct');
+        var clock = document.getElementById('ow-boot-time');
+        var hint = document.getElementById('ow-boot-hint');
+        var last = -1, moved = false, finished = false;
+        var t0 = (performance && performance.now ? performance.now() : Date.now());
+
+        var api = {
+          progress: function (t, label) {
+            if (finished) return;
+            if (!moved) { moved = true; el.classList.remove('ow-ind'); }
+            if (t < 0) t = 0; else if (t > 1) t = 1;
+            var p = Math.round(t * 100);
+            if (p !== last) { last = p; bar.style.width = p + '%'; pct.textContent = p + '%'; }
+            if (label) step.textContent = label;
+          },
+          hint: function (text) { if (text) hint.textContent = text; },
+          done: function () {
+            finished = true;
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+            setTimeout(function () { el.remove(); }, 280);
+            window.__BOOT__ = null;
+          },
+          fail: function (msg) {
+            finished = true;
+            el.classList.remove('ow-ind');
+            step.textContent = 'BOOT FAILURE';
+            hint.textContent = String(msg || '').slice(0, 400);
+            hint.style.color = '#ff7a63';
+            hint.style.whiteSpace = 'pre-wrap';
+            el.style.opacity = '1';
+          }
+        };
+        window.__BOOT__ = api;
+
+        // While modules are still being fetched nothing calls progress() yet —
+        // keep the screen alive: elapsed clock, resource counter, pulsing bar.
+        el.className = 'ow-ind';
+        var tick = function () {
+          if (finished) return;
+          clock.textContent = Math.round(((performance && performance.now ? performance.now() : Date.now()) - t0) / 1000) + 's';
+          if (!moved) {
+            var n = 0, bytes = 0;
+            try {
+              var rs = performance.getEntriesByType('resource');
+              for (var i = 0; i < rs.length; i++) {
+                var nm = rs[i].name;
+                if (nm.indexOf('/src/') >= 0 || nm.indexOf('/node_modules/') >= 0 || nm.indexOf('/assets/') >= 0) {
+                  n++; bytes += rs[i].transferSize || rs[i].encodedBodySize || 0;
+                }
+              }
+            } catch (e) { /* ignore */ }
+            if (n > 0) step.textContent = 'LOADING MODULES · ' + n + (bytes > 0 ? ' · ' + (bytes / 1048576).toFixed(1) + ' MB' : '');
+          }
+          setTimeout(tick, 250);
+        };
+        tick();
+
+        // A module that fails to load never reaches main.js, so nothing else
+        // could tell the player — surface it here.
+        window.addEventListener('error', function (ev) {
+          if (finished) return;
+          var msg = (ev && (ev.message || (ev.target && (ev.target.src || ev.target.href)))) || '';
+          if (msg) api.fail('LOAD ERROR\n' + msg);
+        }, true);
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (finished) return;
+          var r = ev && ev.reason;
+          api.fail('BOOT ERROR\n' + String((r && (r.stack || r.message)) || r || 'unhandled rejection'));
+        });
+      })();
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

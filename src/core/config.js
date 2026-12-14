@@ -89,6 +89,11 @@ export const DEFAULTS = {
   adsSensScale: 0.65,
   invertY: false,
   exposure: 1.0,
+  /** Audio mix multipliers (1 = the mix as authored in src/audio/mixer.js). */
+  masterVolume: 1,
+  weaponsVolume: 1,
+  foleyVolume: 1,
+  ambienceVolume: 1,
   /** Capture mode disables anything nondeterministic so screenshots are stable. */
   deterministic: false,
 };

@@ -677,6 +677,45 @@ const CSS = `
   letter-spacing:.2em; color: var(--ink-3);
 }
 
+/* The settings panel outgrew one screen height once the audio rows landed:
+   it scrolls instead of clipping, and the scrollbar stays out of the design. */
+.ow-menu-inner {
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,.18) transparent;
+}
+.ow-rows { margin-top: calc(var(--u) * 3); }
+.ow-menu-sec {
+  margin: calc(var(--u) * 5) 0 calc(var(--u) * 1);
+  font-size: calc(9.5px * var(--k)); letter-spacing:.3em; color: var(--ink-3);
+  text-transform: uppercase;
+}
+.ow-menu-note {
+  min-height: calc(14px * var(--k));
+  margin-top: calc(var(--u) * 2);
+  font-size: calc(9.5px * var(--k)); letter-spacing:.22em; color: var(--amber);
+}
+.ow-menu { overflow: hidden; }
+
+/* Keyboard focus: a visible ring on every control, never on mouse click. */
+.ow-seg button:focus-visible,
+.ow-btn:focus-visible {
+  outline: calc(2px * var(--k)) solid var(--ink);
+  outline-offset: calc(2px * var(--k));
+  z-index: 1;
+}
+.ow-slider input:focus-visible ~ .knob,
+.ow-slider:focus-within .track {
+  outline: calc(2px * var(--k)) solid var(--ink);
+  outline-offset: calc(2px * var(--k));
+}
+.ow-slider:focus-within .knob { box-shadow: 0 0 calc(9px * var(--k)) rgba(255,255,255,.75); }
+
+@media (prefers-reduced-motion: reduce) {
+  .ow-seg button, .ow-btn { transition: none; }
+}
+
 /* ============================================================== fadeouts */
 .ow-hidden { display:none !important; }
 `;

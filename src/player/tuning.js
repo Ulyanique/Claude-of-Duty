@@ -289,6 +289,12 @@ export const HEALTH = {
   },
 };
 
+/** Death → respawn. The player loses control, the camera collapses, and after
+ *  `delay` seconds they come back at the spawn point furthest from contact. */
+export const RESPAWN = {
+  delay: 3.0,
+};
+
 export const FOOTSTEP = {
   /** Foot is offset laterally from the capsule centre so FX/audio pan. */
   lateral: 0.13,

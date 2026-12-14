@@ -19,6 +19,9 @@
  * PUBLIC API — `const ai = ctx.get('ai')`
  *   ai.spawn(variant, position, yaw, opts) -> Agent
  *   ai.agents                              live Agent list
+ *   ai.getHudActors()                      live contacts for the minimap:
+ *                                          [{ x, z, kind, heading, alive, friendly }]
+ *                                          (preallocated, mutated in place)
  *   ai.debugStage('firefight')             staged combat tableau for captures
  *   ai.prewarmMaterials()                  await: build + compile every character
  *                                          shader without spawning anything
@@ -68,6 +71,8 @@ export class AiSystem {
     this.ground = new GroundShadows(this.root, 16);
     this._variants = new Map();
     this.agents = [];
+    // Preallocated minimap contact list (ai.getHudActors); ui copies what it needs.
+    this._hudActors = [];
     this.squads = [];
     this.grid = null;
     this.cover = null;
@@ -322,7 +327,14 @@ export class AiSystem {
       const a = e.target;
       if (!a.alive) return;
       const amount = e.amount * this._falloff(e.point);
-      a.applyDamage(amount, e.headshot ? 'head' : e.part ?? 'torso', e.point ?? a.position, e.incident);
+      // Who pulled the trigger? An enemy round in flight is tracked by
+      // `_firingAgent` for the duration of its synchronous `fireBullet` call;
+      // anything else that reaches this handler is the local player's round.
+      const by = e.source instanceof Agent ? e.source : (e.source ?? this._firingAgent ?? 'player');
+      // Published on the event so listeners that run after us (the HUD) can tell
+      // a player hit from enemy-on-enemy fire.
+      e.by = by;
+      a.applyDamage(amount, e.headshot ? 'head' : e.part ?? 'torso', e.point ?? a.position, e.incident, by);
       if (!a.alive) e.killed = true;
     });
 
@@ -338,7 +350,9 @@ export class AiSystem {
         const f = 1 - d / radius;
         this._v.copy(a.position).sub(e.position).normalize();
         a.suppress(1.4 * f);
-        a.applyDamage((e.damage ?? 100) * f * f, 'torso', a.eye, this._v);
+        // No attacker by default: a blast has no muzzle. `e.source` is the
+        // throwing agent when one is known (an enemy grenade), never the player.
+        a.applyDamage((e.damage ?? 100) * f * f, 'torso', a.eye, this._v, e.source instanceof Agent ? e.source : null);
       }
     });
 
@@ -475,6 +489,43 @@ export class AiSystem {
   }
 
   /**
+   * Contacts for the minimap. Part of the HUD contract documented at the top
+   * of src/ui/index.js — it did not exist, so the minimap showed no blips.
+   *
+   * Returns a preallocated array of preallocated records mutated in place:
+   * `ui` reads it once per frame and never keeps it. `heading` is degrees on
+   * the same convention the minimap draws with (0 = north / -Z).
+   */
+  getHudActors() {
+    const out = this._hudActors;
+    let n = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      let r = out[n];
+      if (!r) {
+        r = out[n] = {
+          position: { x: 0, y: 0, z: 0 },
+          x: 0, z: 0, kind: 'enemy', heading: 0, alive: true, friendly: false, name: '',
+        };
+      }
+      const p = a.position;
+      r.position.x = p.x; r.position.y = p.y; r.position.z = p.z;
+      r.x = p.x;
+      r.z = p.z;
+      r.kind = a.team === 0 ? 'friend' : 'enemy';
+      r.friendly = a.team === 0;
+      // Agent.yaw is atan2(dx, dz) — zero along +Z. The minimap rotates blip
+      // markers by `heading` degrees clockwise from north (-Z), so flip it.
+      r.heading = 180 - (a.yaw * 180) / Math.PI;
+      r.alive = a.alive;
+      r.name = a.name ?? '';
+      n++;
+    }
+    out.length = n;
+    return out;
+  }
+
+  /**
    * Garrison the level: two squads on patrol routes drawn from the world's own
    * spawn points, far enough from the player to be found rather than spawned on
    * top of. This is what the behaviour tree, navigation and perception actually
@@ -601,17 +652,24 @@ export class AiSystem {
     se.velocity.set(dir.z, 0.55, -dir.x).multiplyScalar(2.1).addScaledVector(dir, -0.6);
     ctx.events.emit('weapon:shell', se);
 
-    // the round itself
+    // the round itself. `_firingAgent` lets the synchronous damage:dealt handler
+    // attribute a friendly-fire kill to the shooter rather than to the player.
     let end = null;
     if (phys) {
-      const impacts = phys.fireBullet({
-        origin,
-        dir,
-        damage: agent.weaponDamage,
-        penetration: 0.9,
-        maxDist: 200,
-        mask: phys.MASK.BULLET,
-      });
+      this._firingAgent = agent;
+      let impacts;
+      try {
+        impacts = phys.fireBullet({
+          origin,
+          dir,
+          damage: agent.weaponDamage,
+          penetration: 0.9,
+          maxDist: 200,
+          mask: phys.MASK.BULLET,
+        });
+      } finally {
+        this._firingAgent = null;
+      }
       if (impacts.length) end = impacts[0].point;
     }
     // physics has no player collider, so test the player capsule ourselves.

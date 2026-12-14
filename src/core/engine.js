@@ -72,13 +72,29 @@ export class Engine {
     return this;
   }
 
-  async init() {
+  /**
+   * @param onProgress optional `(done, total, id)` callback, called once per
+   *   subsystem while it initialises (used by the boot screen).
+   */
+  async init(onProgress) {
     const order = this.registry.resolve();
-    for (const sys of order) {
+    for (let i = 0; i < order.length; i++) {
+      const sys = order[i];
+      const id = sys.constructor.id;
+      try {
+        onProgress?.(i, order.length, id);
+      } catch {
+        /* a progress reporter must never break boot */
+      }
       const t0 = performance.now();
       await sys.init?.(this.ctx);
       const ms = performance.now() - t0;
-      if (ms > 50) console.info(`[engine] ${sys.constructor.id} init ${ms.toFixed(0)}ms`);
+      if (ms > 50) console.info(`[engine] ${id} init ${ms.toFixed(0)}ms`);
+    }
+    try {
+      onProgress?.(order.length, order.length, 'ready');
+    } catch {
+      /* ignore */
     }
     this.input.attach();
     addEventListener('resize', this._onResize);

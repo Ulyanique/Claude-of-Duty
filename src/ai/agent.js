@@ -89,11 +89,28 @@ const DEG = Math.PI / 180;
 
 let _nextId = 1;
 
+/**
+ * Enemy callsigns. Deterministic per agent id (no RNG draw — the order of RNG
+ * draws decides how every soldier is stitched together and must not change),
+ * so the kill feed can name a victim and the HUD can label a contact.
+ */
+const CALLSIGNS = [
+  'VOSS', 'KRAUSE', 'KOVACS', 'HOLT', 'RIDLEY', 'SOKOL', 'BRANDT', 'MERCER',
+  'OKAFOR', 'TANAKA', 'DALY', 'FERRIS', 'NAKAMURA', 'REYES', 'HAAS', 'VOLKOV',
+  'SHAW', 'LINDQVIST', 'IBARRA', 'PETROV', 'MORROW', 'AKSEL', 'DUVAL', 'KAZAN',
+];
+
+export function callsignFor(id) {
+  return CALLSIGNS[(id - 1) % CALLSIGNS.length];
+}
+
 export class Agent {
   constructor(ai, opts = {}) {
     this.ai = ai;
     this.ctx = ai.ctx;
     this.id = _nextId++;
+    /** Deterministic display name for the kill feed. Not an RNG draw. */
+    this.name = opts.callsign ?? callsignFor(this.id);
     this.rng = ai.rng.fork();
     this.variantName = opts.variant ?? 'vanguard';
     const def = ai.variant(this.variantName);
@@ -806,7 +823,7 @@ export class Agent {
    * @param point   world impact point
    * @param dir     incident direction (unit)
    */
-  applyDamage(amount, part, point, dir) {
+  applyDamage(amount, part, point, dir, by = null) {
     if (!this.alive) return;
     this.health -= amount;
     this.alertness = 1;
@@ -822,7 +839,7 @@ export class Agent {
     if (this.state === STATE.IDLE || this.state === STATE.PATROL) this._setState(STATE.ALERT);
 
     if (this.health <= 0) {
-      this.die(point, dir, amount);
+      this.die(point, dir, amount, part === 'head', by);
       return;
     }
     // hit reaction by region, with the side the round came from
@@ -843,7 +860,7 @@ export class Agent {
     return dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw);
   }
 
-  die(point, dir, amount = 30) {
+  die(point, dir, amount = 30, headshot = false, by = null) {
     if (!this.alive) return;
     this.alive = false;
     this.state = STATE.DEAD;
@@ -873,11 +890,15 @@ export class Agent {
       this.__ragdoll = rd;
       this.ragdoll = rd;
     }
+    // `by` is the killing agent (or the local player marker), null when the
+    // death had no attributable attacker (staged casualty, stray blast).
+    this.killedBy = by ?? null;
     this.ctx.events.emit('actor:death', {
       actor: this,
       point: hitPoint,
       impulse,
-      headshot: false,
+      headshot: !!headshot,
+      by: this.killedBy,
     });
     this.deadTime = 0;
   }
