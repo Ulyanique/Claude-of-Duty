@@ -171,6 +171,13 @@ export class AudioSystem {
       this.ambience.start();
       this.mixer.setSpace(this._space, 0.001);
 
+      // Settings applied before the gesture that started us (see
+      // setMasterVolume / setBusVolume): push them onto the live mixer.
+      if (this._masterVolume !== undefined) this.mixer.setMasterVolume(this._masterVolume);
+      if (this._busVolume) {
+        for (const bus in this._busVolume) this.mixer.setBusVolume(bus, this._busVolume[bus]);
+      }
+
       if (actx.state === 'suspended') await actx.resume();
       this.running = true;
       this.stats.started = true;
@@ -504,8 +511,23 @@ export class AudioSystem {
     return this._playDry('bark', o, 'voice', 0.25);
   }
 
-  setMasterVolume(v) { this.mixer?.setMasterVolume(v); }
-  setBusVolume(bus, v) { this.mixer?.setBusVolume(bus, v); }
+  /**
+   * Master gain, 0..1. Remembered before the graph exists (persisted settings
+   * are applied at boot, the graph is only built on the first user gesture) and
+   * re-applied when `start()` builds the mixer.
+   */
+  setMasterVolume(v) {
+    this._masterVolume = clamp(Number(v) || 0, 0, 1);
+    this.mixer?.setMasterVolume(this._masterVolume);
+  }
+
+  /** Per-bus gain multiplier, 0..2. Remembered before the graph exists. */
+  setBusVolume(bus, v) {
+    const m = clamp(Number(v) || 0, 0, 2);
+    (this._busVolume ?? (this._busVolume = {}))[bus] = m;
+    this.mixer?.setBusVolume(bus, m);
+  }
+
   setAmbienceIntensity(v) { if (this.ambience) this.ambience.intensity = clamp(v, 0, 3); }
   setOcclusionEnabled(v) { if (this.field) this.field.occlusionEnabled = !!v; }
 

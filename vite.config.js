@@ -7,10 +7,18 @@ export default defineConfig({
   // saved by a concurrently-working agent otherwise reloads the page mid-capture
   // and playwright fails with "Execution context was destroyed".
   server: {
-    host: '127.0.0.1',
+    // `npm run dev` stays on loopback; the preview sandbox needs 0.0.0.0
+    // (`OW_HOST=0.0.0.0 npm run dev`).
+    host: process.env.OW_HOST || '127.0.0.1',
     port: 5173,
     strictPort: true,
     hmr: process.env.OW_NO_HMR ? false : undefined,
+    // Vite rejects any Host header that is not localhost / an IP literal. The
+    // dev server is also reached through the sandbox preview proxy
+    // (`<port>-<sandbox>.e2b.app`), which sends that host in the header; the
+    // `allowedHosts` list accepts it while keeping DNS-rebinding defence for
+    // everything else. Set OW_ALLOW_ANY_HOST=1 to disable the check entirely.
+    allowedHosts: process.env.OW_ALLOW_ANY_HOST ? true : ['.e2b.app'],
   },
   preview: { host: '127.0.0.1' },
   build: { target: 'es2022', sourcemap: true, chunkSizeWarningLimit: 4096 },

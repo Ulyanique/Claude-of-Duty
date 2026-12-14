@@ -15,6 +15,7 @@ import { AudioSystem } from './audio/index.js';
 
 import { installShotApi } from './dev/shots.js';
 import { prewarm } from './core/prewarm.js';
+import { loadSettings, SETTINGS_DEFAULTS } from './core/settings.js';
 
 const params = new URLSearchParams(location.search);
 const capture = params.get('capture') === '1';
@@ -24,10 +25,22 @@ const capture = params.get('capture') === '1';
 // free-run. See the long comment in src/dev/shots.js.
 const lockstep = capture && params.get('lockstep') === '1';
 
+// Persisted player settings (menu sliders, quality preset). Capture runs never
+// read or write them: a stored preset must not be able to change a baseline.
+const saved = capture ? SETTINGS_DEFAULTS : loadSettings();
+
 const config = createConfig({
-  quality: params.get('q') ?? 'ultra',
+  quality: params.get('q') ?? saved.quality,
+  fov: saved.fov,
+  sensitivity: saved.sensitivity,
+  invertY: saved.invertY,
+  masterVolume: saved.masterVolume,
+  weaponsVolume: saved.weaponsVolume,
+  foleyVolume: saved.foleyVolume,
+  ambienceVolume: saved.ambienceVolume,
   deterministic: capture,
 });
+window.__SETTINGS__ = saved;
 
 const canvas = document.getElementById('game');
 
@@ -79,6 +92,17 @@ const shotApi = installShotApi(engine, { capture, lockstep });
 const warmup = params.get('prewarm') === '0' ? { ok: false, reason: 'disabled by ?prewarm=0' } : await prewarm(engine);
 console.info('[boot] prewarm', warmup);
 window.__PREWARM__ = warmup;
+
+// Push the persisted mix into the audio graph. The graph itself is only built
+// on the first user gesture, so `AudioSystem` remembers values set before it
+// starts and applies them when it does.
+if (!capture) {
+  const audio = engine.ctx.peek('audio');
+  audio?.setMasterVolume?.(saved.masterVolume);
+  audio?.setBusVolume?.('weapons', saved.weaponsVolume);
+  audio?.setBusVolume?.('foley', saved.foleyVolume);
+  audio?.setBusVolume?.('ambience', saved.ambienceVolume);
+}
 
 engine.start();
 

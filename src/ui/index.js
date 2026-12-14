@@ -57,7 +57,7 @@ const MAX_BLIPS = 48;
  *   audio.playUi(id, gain) | audio.play(id) — hit ticks, heartbeat, warnings
  *
  * Events consumed: weapon:fire, weapon:reload, damage:dealt, damage:taken,
- * actor:death, player:state, explosion, resize.
+ * actor:death, player:death, player:state, explosion, resize.
  * Events emitted:  ui:pause, ui:quality, ui:sensitivity, ui:fov, ui:setting.
  */
 export class UiSystem {
@@ -122,6 +122,8 @@ export class UiSystem {
       mode: 'TDM',
       /** true when no player/weapons subsystem is driving us (stub-safe demo) */
       simulate: false,
+      /** local player is dead and waiting to respawn */
+      dead: false,
       time: 0,
     };
 
@@ -131,9 +133,10 @@ export class UiSystem {
     this.hudVisible = 1;
     this.hudTarget = 1;
     this._lastRaw = ctx.time.raw;
-    this._lastKillAt = -10;
     this._regenTimer = 0;
     this._hadPointerLock = false;
+    /** `time.raw` before which a lost pointer lock must not reopen the menu. */
+    this._lockGraceUntil = -1;
     this._bakeFrame = 0;
 
     this._pos = new THREE.Vector3();
@@ -180,6 +183,9 @@ export class UiSystem {
       // rounds that connect with the player, which must not draw a hitmarker or
       // a "YOU killed" killfeed row — that arrives as `damage:taken` below.
       if (this._isPlayerTarget(e.target)) return;
+      // `ai` stamps the attacker on the event: anything other than the local
+      // player (enemy-on-enemy fire) is not our hit and must not score for us.
+      if (e.by && e.by !== 'player') return;
       const kind = e.killed ? 'kill' : e.headshot ? 'head' : e.armour ? 'armour' : 'hit';
       this.hitmarker(kind);
       if (e.point) {
@@ -190,7 +196,6 @@ export class UiSystem {
         );
       }
       if (e.killed) {
-        this._lastKillAt = ctx.time.elapsed;
         this.killfeed.push({
           attacker: 'YOU',
           victim: e.target?.name ?? e.name ?? 'ENEMY',
@@ -217,12 +222,33 @@ export class UiSystem {
     });
 
     on('actor:death', (e) => {
-      if (ctx.time.elapsed - this._lastKillAt < 0.3) return; // already credited
+      // `by` is 'player' for a round we fired, the killing Agent for enemy
+      // rounds / their own grenades, and null for a death with no attacker.
+      // Player kills are credited (and scored) by the `damage:dealt` handler
+      // (which calls applyDamage, so it runs *after* this event and cannot be
+      // used to dedupe here) — never post them twice.
+      const by = e?.by ?? null;
+      if (by === 'player') return;
+      // A death nobody caused (the staged tableau's scripted casualty, an
+      // un-sourced blast) has no attacker to name — do not print "— / X".
+      if (!by) return;
+      // Enemy-on-enemy fire: red attacker, blue victim.
       this.killfeed.push({
-        attacker: e?.by?.name ?? 'ENEMY',
-        victim: e?.actor?.name ?? 'OPERATOR',
+        attacker: by?.name ?? by?.callsign ?? 'ENEMY',
+        victim: e?.actor?.name ?? 'HOSTILE',
+        headshot: !!e?.headshot,
         attackerFriendly: false,
       });
+    });
+
+    on('player:death', () => {
+      if (this.state.simulate) return;
+      this.state.dead = true;
+      this.state.regen = false;
+      this.state.scoreThem++;
+      this.clearPrompt();
+      this.sfx('low_health', 0.9);
+      this.banner.show('You Died', 'Respawning…', 3.0);
     });
 
     on('explosion', (e) => {
@@ -406,11 +432,25 @@ export class UiSystem {
     s.time = t.elapsed;
 
     // ---- pause -----------------------------------------------------------
-    if (ctx.input.enabled && !ctx.input.frozen) {
-      if (ctx.input.actionPressed('pause')) this.menu.toggle();
-      // Losing pointer lock mid-match is the same intent as pressing Escape.
-      if (ctx.input.pointerLocked) this._hadPointerLock = true;
-      else if (this._hadPointerLock && !this.menu.open) {
+    // The menu freezes `input` (so a click cannot also pull the trigger), so
+    // Escape to close it has to be honoured while frozen as well.
+    const input = ctx.input;
+    if (input.enabled && (!input.frozen || this.menu.open)) {
+      const wasOpen = this.menu.open;
+      if (input.actionPressed('pause')) this.menu.toggle();
+      if (this.menu.open) {
+        // Opening releases pointer lock by design — never mistake that for a tab-out.
+        this._hadPointerLock = false;
+      } else if (wasOpen) {
+        // Just resumed: the browser re-grants pointer lock asynchronously (and
+        // Chrome refuses it for ~1 s after an Esc exit). Without this grace
+        // window the lock-less frames read as "lost focus" and the menu the
+        // player just closed reopens on the next frame.
+        this._lockGraceUntil = t.raw + 1.2;
+      } else if (input.pointerLocked) {
+        this._hadPointerLock = true;
+      } else if (this._hadPointerLock && t.raw >= this._lockGraceUntil) {
+        // Losing pointer lock mid-match is the same intent as pressing Escape.
         this._hadPointerLock = false;
         this.menu.show();
       }
@@ -475,6 +515,18 @@ export class UiSystem {
         s.health = Math.min(s.maxHealth, s.health + dt * 24);
       }
     }
+
+    // ---- death / match clock --------------------------------------------
+    if (!s.simulate) {
+      const player = ctx.peek('player');
+      s.dead = player?.dead === true;
+      // Match clock: paused while the menu is open and pinned in deterministic
+      // capture runs (the pixel gate compares frames across time, so a moving
+      // clock would be a pixel diff on every shot).
+      const running = !s.dead && !this.menu.open && !ctx.config.deterministic;
+      if (running && s.timeLeft > 0) s.timeLeft = Math.max(0, s.timeLeft - dt);
+    }
+    s.hidden = s.dead === true;
 
     // ---- demo timeline ---------------------------------------------------
     if (this.demo?.active) this.demo.update(this, dt);
@@ -559,7 +611,10 @@ export class UiSystem {
       b.x = p.x;
       b.z = p.z;
       b.kind = a.friendly ? 'friend' : 'enemy';
-      b.heading = a.heading ?? (a.yaw !== undefined ? (a.yaw * 180) / Math.PI : 0);
+      // Heading is clockwise degrees from north (-Z), the same convention the
+      // minimap draws the player arrow with. An actor's `yaw` is atan2(dx, dz)
+      // with zero along +Z, so the fallback mirrors it: heading = 180 - yaw.
+      b.heading = a.heading ?? (a.yaw !== undefined ? 180 - (a.yaw * 180) / Math.PI : 0);
     }
     this._blipCount = n;
   }

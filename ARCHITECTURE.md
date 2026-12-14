@@ -1,4 +1,4 @@
-# OVERWATCH — engine contract
+# CLAUDE OF DUTY — engine contract
 
 **Every agent must read this before writing code. It is the only coordination mechanism.**
 
@@ -84,12 +84,18 @@ Emit and listen via `ctx.events`. Payloads are plain objects. The canonical set:
 | `damage:dealt` | `{ target, amount, headshot, killed, point }` | ai / physics |
 | ↳ | means *damage dealt **to** `target`*. `target` is the local player when an enemy round connects (`'player'`, the player system, or anything with `isPlayer === true`) — filter it out before drawing a hitmarker. Damage is applied by the target's own listener, never by the emitter as well. | |
 | `damage:taken` | `{ amount, from: Vector3, health }` | player |
-| `actor:death` | `{ actor, point, impulse }` | ai |
+| `actor:death` | `{ actor, point, impulse, headshot, by }` — `by` is `'player'` for a round the local player fired, the killing `Agent` for enemy fire or a grenade they threw, `null` when the death has no attacker | ai |
+| `player:death` | `{ position }` — the player is dead for `RESPAWN.delay` seconds, then respawns at the spawn point furthest from contacts | player |
 | `player:land` | `{ velocity, surface }` | player |
 | `player:footstep` | `{ position, surface, running }` | player |
 | `player:state` | `{ stance, sprinting, sliding, ads }` | player |
 | `explosion` | `{ position, radius, damage }` | any |
 | `resize` | `{ width, height }` | engine |
+| `ui:pause` | `{ paused }` | ui |
+| `ui:quality` | `{ quality }` | ui |
+| `ui:sensitivity` | `{ value, multiplier }` | ui |
+| `ui:fov` | `{ value }` | ui |
+| `ui:setting` | `{ key, value }` — persisted audio volumes / invert-Y | ui |
 
 If you need an event that is not listed, add a row here in the same commit.
 

@@ -104,8 +104,15 @@ export class Input {
   _onKeyDown(e) {
     if (!this.enabled) return;
     if (e.repeat) return;
+    // A focused form control (the pause menu) owns its keys: Space/Enter
+    // activate, arrows drive sliders, Tab moves focus. Swallowing those here
+    // would make the menu unusable from the keyboard. Escape is still the
+    // game's, so the dialog can be dismissed from any control.
+    const tag = e.target?.tagName;
+    const formControl = tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+    if (formControl && e.code !== 'Escape') return;
     // Let devtools/refresh through; swallow everything else the game binds.
-    if (!e.metaKey && !e.ctrlKey) e.preventDefault();
+    if (!formControl && !e.metaKey && !e.ctrlKey) e.preventDefault();
     this._pendingDown.add(e.code);
   }
 
