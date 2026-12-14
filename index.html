@@ -10,11 +10,71 @@
       html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
       body { font-family: "Inter", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
       #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: none; }
+
+      /* Boot screen. Everything in this game is generated procedurally at load
+         time (textures, meshes, shaders), which takes a while — without this the
+         first thing a player sees is a black rectangle for tens of seconds. It
+         lives in the HTML so it paints before any module is even fetched.
+         Capture runs hide it: the pixel gate must see only the game. */
+      #ow-boot {
+        position: fixed; inset: 0; z-index: 100; display: flex;
+        align-items: center; justify-content: center; background: #05070a;
+        color: #eef4f7; transition: opacity .24s ease;
+      }
+      #ow-boot .in { width: min(420px, 78vw); }
+      #ow-boot .t { font-size: 26px; font-weight: 700; letter-spacing: .34em; }
+      #ow-boot .s { margin-top: 6px; font-size: 10px; letter-spacing: .3em; color: rgba(214,227,234,.5); }
+      #ow-boot .track { margin-top: 22px; height: 2px; background: rgba(255,255,255,.12); }
+      #ow-boot .bar { display: block; width: 0%; height: 100%; background: #ffb02a; transition: width .12s linear; }
+      #ow-boot .row { margin-top: 10px; display: flex; justify-content: space-between;
+        font-size: 10px; letter-spacing: .22em; color: rgba(196,210,219,.6); font-variant-numeric: tabular-nums; }
+      #ow-boot .hint { margin-top: 18px; font-size: 9px; letter-spacing: .18em; color: rgba(196,210,219,.32); }
     </style>
   </head>
   <body>
     <canvas id="game"></canvas>
     <div id="ui"></div>
+    <div id="ow-boot" role="status" aria-live="polite">
+      <div class="in">
+        <div class="t">CLAUDE OF DUTY</div>
+        <div class="s">TACTICAL OPERATIONS</div>
+        <div class="track"><i class="bar" id="ow-boot-bar"></i></div>
+        <div class="row"><span id="ow-boot-step">LOADING</span><span id="ow-boot-pct">0%</span></div>
+        <div class="hint" id="ow-boot-hint">FIRST LOAD GENERATES EVERY TEXTURE AND SHADER — THIS CAN TAKE A WHILE</div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var q = new URLSearchParams(location.search);
+        var el = document.getElementById('ow-boot');
+        if (q.get('capture') === '1' || !el) { if (el) el.style.display = 'none'; window.__BOOT__ = null; return; }
+        var bar = document.getElementById('ow-boot-bar');
+        var step = document.getElementById('ow-boot-step');
+        var pct = document.getElementById('ow-boot-pct');
+        var hint = document.getElementById('ow-boot-hint');
+        var last = -1;
+        window.__BOOT__ = {
+          progress: function (t, label) {
+            if (t < 0) t = 0; else if (t > 1) t = 1;
+            var p = Math.round(t * 100);
+            if (p !== last) { last = p; bar.style.width = p + '%'; pct.textContent = p + '%'; }
+            if (label) step.textContent = label;
+          },
+          hint: function (text) { if (text) hint.textContent = text; },
+          done: function () {
+            el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
+            setTimeout(function () { el.remove(); }, 280);
+            window.__BOOT__ = null;
+          },
+          fail: function (msg) {
+            step.textContent = 'BOOT FAILURE';
+            hint.textContent = String(msg || '').slice(0, 300);
+            el.style.opacity = '1';
+          }
+        };
+      })();
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

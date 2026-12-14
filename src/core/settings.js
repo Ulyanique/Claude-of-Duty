@@ -87,6 +87,50 @@ function storage() {
   }
 }
 
+/** True when a readable, parsed settings object is stored (not corrupt). */
+export function hasStoredSettings() {
+  const s = storage();
+  if (!s) return false;
+  try {
+    const v = JSON.parse(s.getItem(SETTINGS_KEY) ?? 'null');
+    return !!v && typeof v === 'object';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pick a first-run quality preset from what the browser can tell us about the
+ * GPU. Defaulting everyone to `ultra` (4096 CSM, SSR, TAA, GTAO, volumetrics,
+ * motion blur at DPR 1.5) meant a first-time visitor on a laptop watched a
+ * slideshow before they ever found the menu. Without a stored choice this is
+ * only a starting point — the menu's Graphics Preset row overrides it, and the
+ * dynamic-resolution scaler in `render` adapts on top of it.
+ */
+export function detectQualityPreset() {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return 'low';
+    gl.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const name = String(
+      (ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || ''
+    ).toLowerCase();
+    const cores = Number(globalThis.navigator?.hardwareConcurrency) || 4;
+    const mem = Number(globalThis.navigator?.deviceMemory) || 8;
+    // Software rasterisers (SwiftShader, llvmpipe, remote desktops) — every
+    // pixel is CPU work.
+    if (/swiftshader|llvmpipe|software|basic render/.test(name)) return 'low';
+    // Mobile-class GPUs and very small machines.
+    if (/mali|adreno|powervr|videocore|apple gpu/.test(name) || cores <= 2 || mem <= 2) return 'low';
+    if (cores <= 4 || mem <= 4) return 'medium';
+    return 'high';
+  } catch {
+    return 'medium';
+  }
+}
+
 /** Read persisted settings. Missing / corrupt storage yields the defaults. */
 export function loadSettings() {
   const s = storage();

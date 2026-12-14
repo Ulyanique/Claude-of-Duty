@@ -15,7 +15,12 @@ import { AudioSystem } from './audio/index.js';
 
 import { installShotApi } from './dev/shots.js';
 import { prewarm } from './core/prewarm.js';
-import { loadSettings, SETTINGS_DEFAULTS } from './core/settings.js';
+import {
+  loadSettings,
+  hasStoredSettings,
+  detectQualityPreset,
+  SETTINGS_DEFAULTS,
+} from './core/settings.js';
 
 const params = new URLSearchParams(location.search);
 const capture = params.get('capture') === '1';
@@ -28,6 +33,13 @@ const lockstep = capture && params.get('lockstep') === '1';
 // Persisted player settings (menu sliders, quality preset). Capture runs never
 // read or write them: a stored preset must not be able to change a baseline.
 const saved = capture ? SETTINGS_DEFAULTS : loadSettings();
+
+// First run (nothing stored): start from a preset the machine can actually
+// drive instead of assuming `ultra`. A stored choice always wins, and `?q=`
+// overrides everything (the capture harness and tools rely on that).
+if (!capture && !params.get('q') && !hasStoredSettings()) {
+  saved.quality = detectQualityPreset();
+}
 
 const config = createConfig({
   quality: params.get('q') ?? saved.quality,
@@ -60,10 +72,43 @@ engine
   .add(UiSystem)
   .add(AudioSystem);
 
+// Boot screen (index.html, hidden in capture runs). Everything here is
+// generated procedurally, so a first load spends tens of seconds before the
+// first frame — report progress rather than sit on a black canvas.
+const boot = capture ? null : window.__BOOT__ ?? null;
+const bootProgress = (t, label) => {
+  try {
+    boot?.progress?.(t, label);
+  } catch {
+    /* cosmetic */
+  }
+};
+const INIT_STEPS = [
+  'RENDERING PIPELINE',
+  'MATERIALS',
+  'SKY',
+  'WORLD',
+  'PHYSICS',
+  'PLAYER',
+  'WEAPONS',
+  'EFFECTS',
+  'AI',
+  'HUD',
+  'AUDIO',
+];
+
 try {
-  await engine.init();
+  await engine.init((i, n, id) => {
+    const t = n > 0 ? i / n : 0;
+    bootProgress(t * 0.55, INIT_STEPS[Math.min(i, INIT_STEPS.length - 1)] ?? String(id).toUpperCase());
+  });
 } catch (err) {
   console.error('[boot] init failed', err);
+  try {
+    boot?.fail?.(err?.stack ?? err?.message ?? err);
+  } catch {
+    /* ignore */
+  }
   document.body.insertAdjacentHTML(
     'beforeend',
     `<pre style="position:fixed;inset:0;padding:2rem;color:#f66;background:#000;
@@ -89,7 +134,12 @@ const shotApi = installShotApi(engine, { capture, lockstep });
 // lockstep in src/dev/shots.js; (2) `will-change: transform` on the compass strip
 // cached a composited-layer raster taken at a wall-clock-dependent moment — fixed
 // in src/ui/style.js.
-const warmup = params.get('prewarm') === '0' ? { ok: false, reason: 'disabled by ?prewarm=0' } : await prewarm(engine);
+const warmup =
+  params.get('prewarm') === '0'
+    ? { ok: false, reason: 'disabled by ?prewarm=0' }
+    : await prewarm(engine, {
+        onProgress: (p) => bootProgress(0.55 + 0.43 * p, 'COMPILING SHADERS'),
+      });
 console.info('[boot] prewarm', warmup);
 window.__PREWARM__ = warmup;
 
@@ -121,12 +171,23 @@ if (lockstep) {
   const readyProbe = () => {
     if (++warm >= BOOT_FRAMES) {
       window.__READY__ = true;
+      // First real frames have landed: hand over from the boot screen. One
+      // rAF more so the frame that finally draws is already presented.
+      requestAnimationFrame(() => {
+        try {
+          boot?.done?.();
+        } catch {
+          /* ignore */
+        }
+      });
       return;
     }
     requestAnimationFrame(readyProbe);
   };
   requestAnimationFrame(readyProbe);
 }
+
+if (boot && !lockstep) bootProgress(0.98, 'STARTING');
 
 window.__ENGINE__ = engine;
 

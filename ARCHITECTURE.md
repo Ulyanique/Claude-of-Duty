@@ -99,6 +99,25 @@ Emit and listen via `ctx.events`. Payloads are plain objects. The canonical set:
 
 If you need an event that is not listed, add a row here in the same commit.
 
+## Boot, quality and frame budget
+
+- Everything is generated procedurally, so a first load takes a while. `index.html`
+  paints a boot screen (`#ow-boot`, exposed as `window.__BOOT__`; null in capture
+  runs) and `Engine.init(onProgress)` reports each subsystem; `main.js` drives it
+  through init and pre-warm. `?capture=1` hides it entirely.
+- First run with no stored settings picks a starting preset from the GPU
+  (`detectQualityPreset()` in `src/core/settings.js`): software rasterisers and
+  mobile GPUs get `low`, small machines `medium`, everything else `high`. A stored
+  choice (menu) or `?q=` always wins.
+- `render` owns dynamic resolution in live play (`_dynScale`, 0.5..1.0 multiplied
+  onto `q.renderScale`, adapting to wall-clock frame time, reset by `resize()`).
+  It is disabled when `config.deterministic` is true — the pixel gate sees the
+  exact preset resolution.
+- Pointer lock is refused inside cross-origin iframes; `Input.lockFallback`
+  switches to unlocked mouse look (`pointerlockerror` / rejected promise) instead
+  of a dead mouse, and mouse buttons only count when the event target is the
+  game canvas (menu clicks never queue a shot).
+
 ## Surface types
 
 Shared vocabulary for impact FX, decals, audio and footsteps. Physics tags every

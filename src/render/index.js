@@ -331,6 +331,19 @@ export class RenderSystem {
 
     this.screenSize = { width: 1, height: 1 };
     this.displaySize = { width: 1, height: 1 };
+    // ---- dynamic resolution ------------------------------------------------
+    // A multiplier on top of the preset's renderScale. The preset decides how
+    // many EFFECTS run (they read `q` at init); this decides how many PIXELS
+    // they run on, and adapts to the frame time while playing. Off in capture
+    // mode: the pixel gate must see the exact preset resolution.
+    this._dynScale = 1;
+    this._dynMin = 0.5;
+    this._dynMax = 1;
+    this._dynTargetMs = 22; // ~45 fps floor before resolution is traded away
+    this._dynWindow = 0;
+    this._dynFrames = 0;
+    this._dynCooldown = 0;
+    this._dynActive = !ctx.config.deterministic;
     this.depthTexture = null;
     this.velocityTexture = null;
     this.normalTexture = null;
@@ -872,8 +885,11 @@ export class RenderSystem {
 
     const dw = Math.max(1, Math.floor(w * pr));
     const dh = Math.max(1, Math.floor(h * pr));
-    const rw = Math.max(1, Math.floor(dw * this.q.renderScale));
-    const rh = Math.max(1, Math.floor(dh * this.q.renderScale));
+    // Dynamic scale multiplies the preset's own renderScale (see _dynScale).
+    // The capture path pins it to 1 so the pixel gate stays byte-comparable.
+    const dyn = this._dynActive ? this._dynScale : 1;
+    const rw = Math.max(1, Math.floor(dw * this.q.renderScale * dyn));
+    const rh = Math.max(1, Math.floor(dh * this.q.renderScale * dyn));
 
     this.displaySize.width = dw;
     this.displaySize.height = dh;
@@ -1550,6 +1566,46 @@ export class RenderSystem {
     renderer.setRenderTarget(null);
 
     if (this._probeExposure) this._logExposure();
+    this._adaptResolution(ctx, renderer);
+  }
+
+  /**
+   * Dynamic resolution: trade pixels for frame time when the GPU falls behind,
+   * give them back when it recovers. Runs on wall-clock frame time (never on
+   * scaled dt, so pausing does not look like a stall) and only in live play.
+   * The internal targets are rebuilt through `resize()` — the same hook a
+   * window resize goes through, so every pass follows automatically.
+   */
+  _adaptResolution(ctx, renderer) {
+    if (!this._dynActive) return;
+    const raw = ctx.time.raw;
+    const dtRaw = (this._lastRawT !== undefined ? raw - this._lastRawT : 0) * 1000;
+    this._lastRawT = raw;
+    // Ignore the first frames, frames while paused, and spend/focus breaks.
+    const paused = ctx.time.scale <= 0 || document.hidden || ctx.input?.frozen;
+    if (paused || !(dtRaw > 0) || dtRaw > 250) {
+      this._dynWindow = 0;
+      this._dynFrames = 0;
+      return;
+    }
+    this._dynWindow += dtRaw;
+    this._dynFrames++;
+    if (this._dynCooldown > 0) this._dynCooldown -= dtRaw;
+    if (this._dynWindow < 900 || this._dynFrames < 8) return;
+    const avg = this._dynWindow / this._dynFrames;
+    this._dynWindow = 0;
+    this._dynFrames = 0;
+    let next = this._dynScale;
+    if (avg > this._dynTargetMs * 1.55) next = Math.max(this._dynMin, this._dynScale - 0.12);
+    else if (avg > this._dynTargetMs * 1.12) next = Math.max(this._dynMin, this._dynScale - 0.06);
+    else if (avg < this._dynTargetMs * 0.72) next = Math.min(this._dynMax, this._dynScale + 0.04);
+    if (Math.abs(next - this._dynScale) < 0.01 || this._dynCooldown > 0) return;
+    this._dynScale = next;
+    this._dynCooldown = 600;
+    const cv = this.ctx.canvas;
+    const w = Math.max(1, cv.clientWidth || innerWidth);
+    const h = Math.max(1, cv.clientHeight || innerHeight);
+    this.resize(w, h, ctx);
   }
 
   /**
