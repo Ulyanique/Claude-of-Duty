@@ -20,7 +20,15 @@ export default defineConfig({
     // everything else. Set OW_ALLOW_ANY_HOST=1 to disable the check entirely.
     allowedHosts: process.env.OW_ALLOW_ANY_HOST ? true : ['.e2b.app'],
   },
-  preview: { host: '127.0.0.1' },
+  // The preview server hosts the production bundle (one 1.6 MB file gzipped to
+  // ~500 KB) instead of ~140 unbundled dev modules / 14.6 MB. Through the
+  // sandbox preview proxy that is the difference between a game that opens in a
+  // few seconds and one that sits on "LOADING 0%" for a minute.
+  preview: {
+    host: process.env.OW_HOST || '127.0.0.1',
+    port: 4173,
+    allowedHosts: process.env.OW_ALLOW_ANY_HOST ? true : ['.e2b.app'],
+  },
   build: { target: 'es2022', sourcemap: true, chunkSizeWarningLimit: 4096 },
   // Large binary game assets served verbatim.
   assetsInclude: ['**/*.ktx2', '**/*.hdr', '**/*.exr', '**/*.bin', '**/*.glb'],
